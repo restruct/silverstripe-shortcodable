@@ -25,12 +25,10 @@ class ShortcodableAdminController
         'full_height' => 460,
         'width' => 240,
         'full_width' => 1000,
-//        'font' => 'Arial',
         'font' => 'Consolas, "Lucida Console", "DejaVu Sans Mono", "Liberation Mono", "Nimbus Mono L", Monaco, "Courier New", Courier, monospace',
         'fontsize' => 16,
         'fg' => 'ffffff',
         'bg' => '338dc1', // dark blue as used in the CMS
-//        'bg' => '66727d', // dark gray as used in the CMS
     ];
 
     /**
@@ -38,7 +36,6 @@ class ShortcodableAdminController
      */
     private static $allowed_actions = [
         'index' => 'CMS_ACCESS_LeftAndMain',
-//        'handleEdit' => 'CMS_ACCESS_LeftAndMain',
         'shortcodePlaceHolder' => 'CMS_ACCESS_LeftAndMain',
         'shortcodePlaceholderImage' => 'CMS_ACCESS_LeftAndMain',
     ];
@@ -47,7 +44,6 @@ class ShortcodableAdminController
      * @var array
      */
     private static $url_handlers = [
-//        'edit/$ShortcodeType!/$Action//$ID/$OtherID' => 'handleEdit'
         'placeholder/$Shortcode!/$ObjectID/$OtherProp' => 'shortcodePlaceHolder',
         'placehold.img' => 'shortcodePlaceholderImage',
     ];

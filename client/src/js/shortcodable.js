@@ -1,5 +1,3 @@
-// import _ from 'underscore';
-
 (function() {
     const $ = jQuery;
 
@@ -14,14 +12,10 @@
         selectionWasCollapsed: false,
 
         init: function() {
-            // console.log('DEBUG: shortcodable – INIT');
             this.initialized = true;
 
             // handle change on shortcode-type field
-            // _.debounce(function, wait, true);
             $('body').on('change', 'select.shortcode-type', function(event) {
-                // console.log('DEBUG: select.shortcode-type – CHANGE');
-                // console.log(event);
                 $.post(shortcodable.controller_url, $(this).parents('form').serializeArray(), function(data){
                         // (use the intermediary xhr_buffer element in order to have jQuery parse/activate listeners etc
                         simpler.modal.bodyHtml = $('#xhr_buffer').html(data).html();
@@ -32,8 +26,6 @@
 
             // shortcode form submit button handler
             $('body').on('submit', '#Form_ShortcodeForm', function(event) {
-                // console.log('DEBUG: #Form_ShortcodeForm – SUBMIT');
-                // console.log(event);
                 event.preventDefault();
                 shortcodable.insertShortcode();
                 simpler.modal.show = false;
@@ -54,7 +46,6 @@
             simpler.modal.saveTxt = 'Insert shortcode';
             simpler.modal.bodyHtml = simpler.spinner;
 
-            // console.log(shortcodable.getCurrentEditorSelectionAsParsedShortcodeData());
             $.post(shortcodable.controller_url, shortcodable.getCurrentEditorSelectionAsParsedShortcodeData(), function(data){
                     // (use the intermediary xhr_buffer element in order to have jQuery parse/activate listeners etc
                     simpler.modal.bodyHtml = $('#xhr_buffer').html(data).html();
@@ -100,13 +91,6 @@
                 tinyMCE.activeEditor.selection.setContent(shortcode);
                 tinyMCE.activeEditor.undoManager.add(); // make snapshot so setContent is undo-able
                 shortcodable.selectionBookmark = null; // clear bookmark
-
-//                this.modifySelection(function(ed){
-//                    var shortcodable = tinyMCE.activeEditor.plugins.shortcodable;
-//                    ed.replaceContent(shortcode);
-//                    var newContent = shortcodable.replaceShortcodesWithPlaceholders(ed.getContent(), ed.getInstance());
-//                    ed.setContent(newContent);
-//                });
             }
         },
 
@@ -117,16 +101,12 @@
             }
             // We get 'regular' content (may also be html), as when explicitly requesting 'text' format,
             // placeholder images will be excluded (simply an empty string '' was returned instead)
-            // var selectedTxt = tinymce.activeEditor.selection.getContent({format: 'text'}).trim();
             var selectedTxt = tinymce.activeEditor.selection.getContent().trim();
-            // console.log('90: '+selectedTxt);
             // Convert a selection containing placeholder image (if any) to 'plain' shortcode
             selectedTxt = shortcodable.placeholdersToShortcodes(selectedTxt, tinyMCE.activeEditor);
-            // console.log('93: '+selectedTxt);
 
             // Check if we're dealing with a shortcode in the first place
             if( selectedTxt.length<=2 || selectedTxt.charAt(0)!=='[' || selectedTxt.slice(-1)!==']') {
-                // console.log('97: returning');
                 return;
             }
 
@@ -136,13 +116,9 @@
             // CMS editor can type, so it is parsed in an inert document instead, see parseAttributes)
             var shortcodeName = selectedTxt.slice(1,-1).split(' ').shift();
             var shortcodeData = { 'ShortcodeType': shortcodeName };
-//            $.each($(`<${selectedTxt.slice(1,-1)} />`).get(0).attributes, function(index, attr){
-//                shortcodeData[attr.name] = attr.value
-//            });
             $.each(shortcodable.parseAttributes(selectedTxt.slice(1,-1).slice(shortcodeName.length)), function(name, value){
                 shortcodeData[name] = value;
             });
-            // console.log('106: ', shortcodeData);
 
             return shortcodeData;
         },
@@ -206,22 +182,18 @@
                 // A name is what ShortcodeParser accepts (\w+) and ends at whitespace or ']' (#11:
                 // [a-z_]+ followed by \s* stopped a name at its first digit, so [year2] was taken
                 // for [year] with an attribute '2' and saved back as [year 2])
-//                return source.replace(/\[([a-z_]+)\s*([^\]]*)\]/gi, function (found, name, params) {
                 return source.replace(/\[(\w+)(?:\s+([^\]]*))?\]/g, function (found, name, params) {
                     // no attributes: params is undefined, and the shortcode text gets no trailing space
                     params = params || '';
                     var shortcodeText = params ? name + ' ' + params : name;
                     if (placeholder_shortcodes.indexOf(name) !== -1) {
                        var id = shortcodable.parseAttributeValue(params, 'id');
-//                       var src = encodeURI(shortcodable.controller_url + '/placeholder/' + name + '/' + id + '?sc=[' + name + ' ' + params + ']');
                        var src = encodeURI(shortcodable.controller_url + '/placeholder/' + name + '/' + id + '?sc=[' + shortcodeText + ']');
                        var el = $('<img/>')
                            .attr('type', 'image/svg+xml')
                            .attr('class', 'sc-placeholder mceItem mceNonEditable')
-//                           .attr('title', name + ' ' + params)
                            .attr('title', shortcodeText)
                            .attr('src', src);
-                       // console.log(el.prop('outerHTML'));
                        return el.prop('outerHTML');
                     }
                     return found;
@@ -236,7 +208,6 @@
             // find & replace .sc-placeholder images in the html
             // (in an inert document rather than the live CMS one, so nothing in the content can run
             // or load while it is rewritten; innerHTML directly, as jQuery's .html() may evaluate scripts)
-//            var wrappedContent = $('<div>' + source + '</div>');
             var wrapper = shortcodable.getInertDocument().createElement('div');
             wrapper.innerHTML = source;
             var wrappedContent = $(wrapper);

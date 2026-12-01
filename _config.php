@@ -4,7 +4,6 @@ use Shortcodable\Shortcodable;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Manifest\ModuleLoader;
 use SilverStripe\Forms\HTMLEditor\HTMLEditorConfig;
-//use SilverStripe\TinyMCE\TinyMCEConfig;
 
 // Register classes added via yml config.
 // NOTE: Shortcodes must be registered via YAML config (not programmatically in _config.php)
@@ -26,7 +25,6 @@ if (is_array($htmlEditorNames)) {
         # config class is configured for that editor. TinyMCEConfig itself moved on Silverstripe 6
         # (SilverStripe\Forms\HTMLEditor -> SilverStripe\TinyMCE, in the separate
         # silverstripe/htmleditor-tinymce module), so naming it directly fatals on one major or the other.
-//        TinyMCEConfig::get($htmlEditorName)
         $editorConfig = HTMLEditorConfig::get($htmlEditorName);
         # Only a TinyMCE config has enablePlugins()/addButtonsToLine(). On Silverstripe 6 without
         # silverstripe/htmleditor-tinymce installed there is no TinyMCE at all, and calling these on the

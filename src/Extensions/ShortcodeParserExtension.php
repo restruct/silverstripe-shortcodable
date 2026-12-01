@@ -28,42 +28,10 @@ class ShortcodeParserExtension
             return;
         }
         
-        # Issue #8: the regex below took the FIRST opening tag that its lazy `.*?` could reach on the
+        # Issue #8: the regex used here before took the FIRST opening tag that its lazy `.*?` could reach on the
         # line as the parent, not the shortcode's own wrapping element - so an earlier sibling (an <h3>
         # before the <p>), an outer <div>, a void <hr> or a tag inside a comment got closed instead.
-        # It is kept (disabled) for reference; closeParentElements() walks the tags in order and
-        # closes the element that actually wraps the shortcode.
-        // // Assemble regex string: https://regex101.com/r/FriwNk/1
-        // // ~> appended .{0,10} to also select a part of the string directly following our schortcode tag
-        # (the next disabled line is split at '?' . '>' only because a literal question mark + '>' ends PHP
-        # mode even inside a // comment; the string is otherwise unchanged)
-        // $regex = '<([a-z0-9]+)[^>]*?' . '>.*?(\[(' . implode('|', $sc_block_wrapped_map) . ')[^]]*?\]([^[]*?\[/\3\])*).{0,10}';
-        // $content = preg_replace_callback(
-        //     '%'.$regex.'%i',
-        //     function ($matches) use ($sc_block_wrapped_map) {
-        //         $full_matched_string = $matches[0];
-        //         $parent_el = $matches[1]; // [1]=>"p" <-- current wrapping element (to close & reopen)
-        //         $full_sc = $matches[2]; // [2]=>"[currentyear]" <-- full shortcode string (incl [sc attr="xy"]wrapped [/sc] verstions
-        //         $sc_tag = $matches[3]; // [3]=> "currentyear" <-- shortcode 'tag'
-        //
-        //         // eg </p>[currentyear]<p>
-        //         $replacement_html = "</{$parent_el}>{$full_sc}<{$parent_el}>";
-        //         // replace (eg [currentyear] -> </p>[currentyear]<p>)
-        //         $return_str = str_replace($full_sc, $replacement_html, $full_matched_string);
-        //
-        //         $replace_items = [
-        //             // <br></p>[currentyear]<p> -> </p>[currentyear]<p> (removes <br> before)
-        //             "<br>$replacement_html"                 => $replacement_html,
-        //             // <p></p>[currentyear] -> [currentyear]
-        //             "<{$parent_el}></{$parent_el}>$full_sc" => $full_sc,
-        //             // [currentyear]<p></p> -> [currentyear]
-        //             "$full_sc<{$parent_el}></{$parent_el}>" => $full_sc,
-        //         ];
-        //
-        //         return str_replace(array_keys($replace_items), array_values($replace_items), $return_str);
-        //     },
-        //     (string) $content
-        // );
+        # closeParentElements() walks the tags in order and closes the element that actually wraps the shortcode.
         $content = $this->closeParentElements((string) $content, $sc_block_wrapped_map);
     }
 
@@ -365,7 +333,6 @@ class ShortcodeParserExtension
         # (title=" id=1") is never seen as an attribute. Only a real id/name attribute matches the
         # second alternative (whitespace before the name, so data-id or aria-name are left alone;
         # quoted, bare or no value) and is dropped; everything else is put back unchanged.
-        // return preg_replace('%\s+(?:' . $attributes . ')\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>"\']+)%i', '', $openTag);
         return preg_replace_callback(
             '%"[^"]*+"|\'[^\']*+\'|(?<drop>\s+(?:' . $attributes . ')(?=[\s=/>])(?:\s*=\s*(?:"[^"]*+"|\'[^\']*+\'|[^\s>"\']++))?)%i',
             function ($match) {

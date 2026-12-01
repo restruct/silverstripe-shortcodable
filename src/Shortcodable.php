@@ -42,12 +42,8 @@ class Shortcodable
             if (!singleton($class)->hasMethod($parseMethodName)) {
                 # An exception rather than user_error(..., E_USER_ERROR): PHP 8.4 deprecates passing E_USER_ERROR to
                 # trigger_error() (#5). Same message; it still stops the request, on every request, until fixed.
-//                user_error("Failed to register \"$class\" with Shortcodable: missing/unconfigured shortcode parser method (looked for: $parseMethodName)", E_USER_ERROR);
                 throw new LogicException("Failed to register \"$class\" with Shortcodable: missing/unconfigured shortcode parser method (looked for: $parseMethodName)");
             }
-//            if (!$shortcode = Config::inst()->get($class, 'shortcode')) {
-//                user_error("Registering \"$class\" with short classname as shortcode: missing \$shortcode config value", E_USER_NOTICE);
-//            }
 
             ShortcodeParser::get()->register($shortcode, [singleton($class), $parseMethodName]);
         }
@@ -105,9 +101,7 @@ class Shortcodable
         $placeholderClasses = [];
         foreach ($shortcodableInfo['sc_class_map'] as $shortcode => $class) {
             // Since we can now fallback to the default SVG placeholder, return all
-//            if (singleton($class)->hasMethod('getShortcodePlaceHolder')) {
                 $placeholderClasses[$shortcode] = $class;
-//            }
         }
 
         return $placeholderClasses;

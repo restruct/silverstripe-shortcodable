@@ -8,7 +8,6 @@ mix.sass('client/src/styles/editor.scss', 'styles');
 
 mix.js('client/src/js/shortcodable.js', 'js');
 mix.js('client/src/js/editor_plugin.js', 'js');
-//mix.js('client/src/js/TinyMCE_shortcodable.js', 'js');
 
 mix.webpackConfig({
     externals: {

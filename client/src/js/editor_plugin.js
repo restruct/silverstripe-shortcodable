@@ -19,7 +19,6 @@ var shortcodable_editorplugin = {
 
     // Plaintxt source [shortcodetags] -> WYSIWYG HTML: Substitute shortcodes with image placeholders
     fromSrc : function(source, editor){
-        // return source;
         return shortcodable.shortcodesToPlaceholders(source, editor);
     },
 

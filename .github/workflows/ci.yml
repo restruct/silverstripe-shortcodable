@@ -1,0 +1,161 @@
+name: CI
+
+# The 4.x line (branch v4): composer.json allows framework ^4 || ^5 with restruct/silverstripe-simpler
+# ~0.2. Modelled on main's workflow (the 5.x line, SS5 and SS6). This line has no PHPUnit suite, so the
+# install leg below proves only that the module resolves, boots and builds a database.
+
+on:
+  push:
+    branches: [v4]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  install:
+    name: SS${{ matrix.silverstripe }} / PHP ${{ matrix.php }} install and boot
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # SS5 only, at the floor and ceiling of its PHP support (8.1 to 8.3).
+          # SS4 has no install leg: it is end of life, its releases sit under advisories that will
+          # never be fixed, and with Composer's advisory blocking on (a standing rule, never lifted)
+          # it cannot resolve. The SS4 side of this line is checked by the lint job only.
+          - silverstripe: '5'
+            php: '8.1'
+            recipe: '^5'
+          - silverstripe: '5'
+            php: '8.3'
+            recipe: '^5'
+
+    services:
+      database:
+        # MariaDB rather than MySQL: it matches both the local dev machine and the Forge servers, so a
+        # version-specific failure here means something real.
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: ss_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+
+    steps:
+      - name: Check out the module
+        uses: actions/checkout@v7
+        with:
+          path: module
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, intl, pdo_mysql, mysqli, gd, zip, dom, xml, tokenizer, simplexml, ctype, hash, session
+          tools: composer:v2
+          coverage: none
+
+      - name: Build a host project
+        # The module cannot be checked on its own: it needs a booted Silverstripe app. It is required
+        # through a PATH repository pointing at the checkout, symlinked like on main.
+        #
+        # Advisory blocking stays ON (standing rule, also for a throwaway host). SS5 uses the restruct
+        # SS5 security forks (patched -pN tags) and the advisory feed that matches them, in this order
+        # after the module's path repository: forks, feed, Packagist without the forked names, no
+        # default Packagist. The block is the one in the README of restruct/ss5-advisories ("Use it in
+        # a project"); keep the two in step.
+        # no-api: Composer reads the forks with git instead of the GitHub API. Through the API it makes
+        # two requests per tag (some 2,800 for the five forks), which exceeds the hourly limit of the
+        # workflow token once two SS5 legs run at the same time and fails as "Could not authenticate
+        # against github.com". The README block of restruct/ss5-advisories does not have this key.
+        run: |
+          mkdir -p app-host
+          cd app-host
+          cat > composer.json <<JSON
+          {
+            "name": "restruct/ci-host",
+            "require": {
+              "silverstripe/recipe-cms": "${{ matrix.recipe }}",
+              "restruct/silverstripe-shortcodable": "*"
+            },
+            "repositories": [
+              { "type": "path", "url": "../module", "options": { "symlink": true } }
+            ],
+            "minimum-stability": "dev",
+            "prefer-stable": true,
+            "config": { "allow-plugins": true }
+          }
+          JSON
+          if [ "${{ matrix.silverstripe }}" = "5" ]; then
+            jq '.repositories += (
+                  [ "framework", "versioned", "assets", "userforms", "mfa" ] as $forks
+                  | [ $forks[] | { type: "vcs", url: "https://github.com/restruct/silverstripe-\(.)", only: ["silverstripe/\(.)"], "no-api": true } ]
+                  + [ { type: "composer", url: "https://restruct.github.io/ss5-advisories" },
+                      { type: "composer", url: "https://repo.packagist.org",
+                        exclude: ([ $forks[] | "silverstripe/\(.)" ] + ["silverstripe/cms"]) },
+                      { "packagist.org": false } ]
+                )' composer.json > composer.tmp
+            mv composer.tmp composer.json
+            echo "SS5: restruct security forks + ss5-advisories feed added"
+          fi
+          composer update --no-interaction --no-progress
+
+      - name: Boot the app and build the database
+        # No unit tests on this line: this proves the module (and simpler 0.x, its dependency) does not
+        # break a real boot, the bootstrap fatal a missing class or bad YAML would cause.
+        working-directory: app-host
+        env:
+          SS_DATABASE_CLASS: MySQLDatabase
+          SS_DATABASE_SERVER: 127.0.0.1
+          SS_DATABASE_PORT: 3306
+          SS_DATABASE_USERNAME: root
+          SS_DATABASE_PASSWORD: root
+          SS_DATABASE_NAME: ss_ci
+          SS_ENVIRONMENT_TYPE: dev
+        run: vendor/bin/sake dev/build flush=1
+
+  client:
+    # client/dist is committed, so it must match client/src: rebuild it with this line's Vite setup
+    # (build-assets.mjs, from yarn.lock) and fail if anything differs.
+    name: Client bundles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install (from yarn.lock)
+        run: yarn install --frozen-lockfile --non-interactive
+      - name: Rebuild and check client/dist is up to date
+        run: |
+          yarn production
+          git diff --exit-code -- client/dist
+          # A file the build writes but git does not track yet is a difference too.
+          test -z "$(git status --porcelain --untracked-files=all -- client/dist)"
+
+  lint:
+    name: Lint PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # composer.json declares no php constraint, so the range is the one of the majors it allows:
+        # 7.4 (SS4 floor) to 8.3 (SS5 ceiling). 8.1 is the SS5 floor.
+        php: ['7.4', '8.1', '8.3']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - name: Syntax check every PHP file
+        # php -l exits 0 on a compile-time deprecation, so the output is checked for "Deprecated" too.
+        run: |
+          out=$(find src _config.php -name '*.php' -print0 | xargs -0 -n1 php -l 2>&1)
+          echo "$out"
+          ! echo "$out" | grep -qE "Deprecated|Parse error|Fatal error"
+      - name: composer.json is valid
+        run: composer validate --strict --no-check-lock

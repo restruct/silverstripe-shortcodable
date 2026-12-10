@@ -56,6 +56,8 @@ In this module, `$shortcodable_is_block` and `$disable_wrapper` have been replac
 If you set `$shortcode_close_parent` to true, the parent node will be closed before your shortcode output and reopened after. <br>
 Eg `<p>Some [shortcode] content</p>` would become `<p>Some </p>[shortcode]<p> content</p>`;
 
+> **Known issue on this 4.x line:** when the shortcode's paragraph follows another element (for example `<h3>..</h3><p>[shortcode]</p>`), closing the parent can close the wrong element and leave a stray tag (issue #8). This is fixed from 5.2.0 on (Silverstripe 5 and 6); the 4.x line keeps the old behaviour.
+
 
 ## Shortcode placeholder images
 To display a nice image instead of the raw shortcode in the CMS editor, implement a getShortcodePlaceHolder method on your shortcodable object:

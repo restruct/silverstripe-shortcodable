@@ -2,6 +2,21 @@
 
 This file covers the 4.x line (Silverstripe 4 and 5). Later releases are documented on `main`.
 
+## 4.0.21 (2026-12-10)
+
+### Fixed
+
+- **`composer.json` no longer has an unbound constraint on `silverstripe/vendor-plugin`** (`>=1.0`
+  is now `^1 || ^2`, the majors Silverstripe 4 and 5 use). `composer validate --strict` failed on it,
+  which the new CI workflow on this line runs. No install changes: framework `^4 || ^5` already kept
+  vendor-plugin within those two majors.
+
+### Added
+
+- CI on this line (`.github/workflows/ci.yml`): PHP lint on 7.4, 8.1 and 8.3, `composer validate`,
+  an SS5 install and boot on PHP 8.1 and 8.3 (restruct SS5 security forks and advisory feed,
+  advisory blocking on), and a check that the committed `client/dist` matches a fresh Vite build.
+
 ## 4.0.20 (2026-12-10)
 
 ### Changed

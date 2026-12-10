@@ -1,0 +1,369 @@
+# MANAGED COPY - do not edit in the module. The canonical template lives in the maintainers'
+# workspace (tools/browser/ci/browser-tests.yml) and is written into every module, on every
+# branch, by tools/browser/ci/sync-ci.sh; `sync-ci.sh --check` reports any copy that has drifted.
+# This file is byte-identical everywhere: all module- and branch-specific input comes from
+# tests/browser/targets.sh.
+#
+# Playwright browser tests against a real Silverstripe CMS. One job per Silverstripe major that
+# THIS branch serves: a target in targets.sh whose SS<n>_SRC_REF is empty (= "this checkout").
+# Targets served by another branch (e.g. SS5_SRC_REF="origin/v2" on main) are tested by that
+# branch's own copy of this workflow, so every major is tested once, on the code it ships.
+#
+# Optional hooks in targets.sh, honoured exactly as the local runner (tools/browser/lib.sh) does:
+#   SS<n>_EXTRA_REQUIRE  whitespace-separated vendor/pkg:constraint, added to the host's require
+#   SS<n>_EXTRA_REPOS    whitespace-separated vendor/pkg=<VCS repo URL>: a fork that replaces a
+#                        package, inserted right after the module's path repository and excluded
+#                        from that major's Packagist entry
+#   BROWSER_ENV         newline-separated KEY=VALUE (test values only), written to $GITHUB_ENV
+#   tests/browser/fixtures/_config/*.yml  copied to the host's app/_config/browser-fixtures/
+name: Browser tests
+
+on:
+  push:
+    # Release lines only; feature branches are covered by their pull request.
+    branches: [main, master, 'v[0-9]*', '[0-9]*.x']
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same ref makes the running browser job pointless.
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  targets:
+    name: Browser targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+      any: ${{ steps.read.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # targets.sh is all this job needs.
+          sparse-checkout: tests/browser/targets.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Read tests/browser/targets.sh
+        id: read
+        # targets.sh is plain bash assignments (it is also sourced by the local runner).
+        # Package name comes from composer.json in the browser job, not from here.
+        run: |
+          . tests/browser/targets.sh
+          matrix='[]'
+          for t in $BROWSER_TARGETS; do
+            major="${t#ss}"
+            ref_var="SS${major}_SRC_REF"; recipe_var="SS${major}_RECIPE"
+            php_var="SS${major}_PHP"; port_var="SS${major}_PORT"
+            # A non-empty ref means another branch serves this major: not ours to test.
+            if [ -n "${!ref_var:-}" ]; then
+              echo "skip $t: served by ${!ref_var}"
+              continue
+            fi
+            matrix="$(jq -c --arg t "$t" --arg m "$major" --arg r "${!recipe_var}" \
+              --arg p "${!php_var}" --arg port "${!port_var}" \
+              '. + [{target: $t, major: $m, recipe: $r, php: $p, port: $port}]' <<<"$matrix")"
+          done
+          echo "targets: $matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          [ "$matrix" != '[]' ] && echo "any=true" >> "$GITHUB_OUTPUT" || echo "any=false" >> "$GITHUB_OUTPUT"
+
+  browser:
+    name: Browser ${{ matrix.target }} / PHP ${{ matrix.php }}
+    needs: targets
+    if: needs.targets.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    # 30, not 20: the install-deps step alone may take 17 minutes (3 attempts of 5), and the
+    # steps before it take ~5, so a lower job limit would cancel the last retry.
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+
+    services:
+      database:
+        # Same database as the unit-test workflow: MariaDB matches local dev and the servers.
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: ss_browser
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+
+    # Read by Silverstripe in every step (db build and php -S alike) instead of a .env file.
+    env:
+      SS_ENVIRONMENT_TYPE: dev
+      SS_DATABASE_CLASS: MySQLDatabase
+      SS_DATABASE_SERVER: 127.0.0.1
+      SS_DATABASE_PORT: 3306
+      SS_DATABASE_USERNAME: root
+      SS_DATABASE_PASSWORD: root
+      SS_DATABASE_NAME: ss_browser
+      # The specs log in through the real login form as this default admin (login.setup.ts).
+      SS_DEFAULT_ADMIN_USERNAME: admin
+      SS_DEFAULT_ADMIN_PASSWORD: admin
+
+    steps:
+      - name: Check out the module
+        uses: actions/checkout@v7
+        with:
+          path: module
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, intl, pdo_mysql, mysqli, gd, zip, dom, xml, tokenizer, simplexml, ctype, hash, session
+          tools: composer:v2
+          coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ matrix.target }}-php${{ matrix.php }}-${{ hashFiles('module/composer.json') }}
+          restore-keys: composer-${{ matrix.target }}-php${{ matrix.php }}-
+
+      - name: Build a host project
+        # Same recipe as the unit-test workflow: recipe-cms plus the module as a PATH repository,
+        # symlinked (tests/ is export-ignore, so a mirrored install would have no fixtures).
+        # The pinned version stops Composer guessing one from git, which fails on the detached
+        # checkout of a pull request.
+        run: |
+          pkg="$(jq -r .name module/composer.json)"
+          echo "PKG=$pkg" >> "$GITHUB_ENV"
+          mkdir -p app-host
+          cat > app-host/composer.json <<JSON
+          {
+            "name": "restruct/browser-host",
+            "type": "project",
+            "require": {
+              "silverstripe/recipe-cms": "${{ matrix.recipe }}",
+              "$pkg": "dev-browser"
+            },
+            "repositories": [
+              { "type": "path", "url": "../module",
+                "options": { "symlink": true, "versions": { "$pkg": "dev-browser" } } }
+            ],
+            "minimum-stability": "dev",
+            "prefer-stable": true,
+            "config": { "allow-plugins": true },
+            "extra": { "resources-dir": "_resources" }
+          }
+          JSON
+          # Formerly block-insecure/advisories off: released SS4/SS5 cms versions sit under an
+          # advisory, and this throwaway host is never deployed. No longer: Composer's advisory
+          # blocking stays ON for every major (standing rule, also for a throwaway host).
+          # SS5: Packagist's advisories block cms 5.4 and its dependencies, so the SS5 host uses the
+          # restruct SS5 security forks (patched -pN tags) and the advisory feed that matches them,
+          # in this order after the module's path repository: forks, feed, Packagist without the
+          # forked names, no default Packagist. The block is the one in the README of
+          # restruct/ss5-advisories ("Use it in a project"); keep the two in step. SS6 needs none
+          # of this (CMS 6 carries the fixes upstream).
+          # no-api: Composer reads the forks with git instead of the GitHub API. Through the API it
+          # makes two requests per tag (some 2,800 for the five forks), which exceeds the hourly
+          # limit of the workflow token once SS5 legs run in parallel and fails as "Could not
+          # authenticate against github.com"; with git it makes none. The README block of
+          # restruct/ss5-advisories does not have this key.
+          if [ "${{ matrix.major }}" = "5" ]; then
+            jq '.repositories += (
+                  [ "framework", "versioned", "assets", "userforms", "mfa" ] as $forks
+                  | [ $forks[] | { type: "vcs", url: "https://github.com/restruct/silverstripe-\(.)", only: ["silverstripe/\(.)"], "no-api": true } ]
+                  + [ { type: "composer", url: "https://restruct.github.io/ss5-advisories" },
+                      { type: "composer", url: "https://repo.packagist.org",
+                        exclude: ([ $forks[] | "silverstripe/\(.)" ] + ["silverstripe/cms"]) },
+                      { "packagist.org": false } ]
+                )' app-host/composer.json > app-host/composer.tmp
+            mv app-host/composer.tmp app-host/composer.json
+            echo "SS5: restruct security forks + ss5-advisories feed added"
+          fi
+          . module/tests/browser/targets.sh
+          # Hook: SS<n>_EXTRA_REPOS from targets.sh (e.g. a restruct fork of a dependency whose
+          # upstream releases are all under an advisory). Each vendor/pkg=URL becomes a VCS
+          # repository right after the module's path repository, so it wins over every repository
+          # below it, and the package is excluded from any Packagist entry that has an exclude list
+          # (the SS5 one above); on a major with the default Packagist the position alone is enough.
+          repos_var="SS${{ matrix.major }}_EXTRA_REPOS"
+          for r in ${!repos_var:-}; do
+            case "$r" in
+              */*=https://*) ;;
+              *) echo "::error::$repos_var entry '$r' is not vendor/package=https://repo-url"; exit 1 ;;
+            esac
+            jq --arg n "${r%%=*}" --arg u "${r#*=}" '.repositories |= (
+                  [ .[0], { type: "vcs", url: $u, only: [$n], "no-api": true } ]
+                  + [ .[1:][] | if .exclude then .exclude += [$n] else . end ]
+                )' app-host/composer.json > app-host/composer.tmp
+            mv app-host/composer.tmp app-host/composer.json
+            echo "extra repository: ${r%%=*} from ${r#*=}"
+          done
+          # Hook: SS<n>_EXTRA_REQUIRE from targets.sh (e.g. an editor module the fixtures need).
+          extra_var="SS${{ matrix.major }}_EXTRA_REQUIRE"
+          for r in ${!extra_var:-}; do
+            case "$r" in
+              */*:*) ;;
+              *) echo "::error::$extra_var entry '$r' is not vendor/package:constraint"; exit 1 ;;
+            esac
+            jq --arg n "${r%%:*}" --arg v "${r#*:}" '.require[$n] = $v' app-host/composer.json > app-host/composer.tmp
+            mv app-host/composer.tmp app-host/composer.json
+            echo "extra require: ${r%%:*} ${r#*:}"
+          done
+          composer update --working-dir=app-host --no-interaction --no-progress
+
+      - name: Expose the module's client assets
+        # vendor-plugin realpath()s a symlinked module that lives OUTSIDE the project and cuts
+        # the project root's length off it, so its expose links land in the wrong place and every
+        # module asset 404s. Link public/_resources/vendor/<pkg>/<dir> by hand, as the local
+        # runner does.
+        run: |
+          for dir in $(jq -r '.extra.expose[]? // empty' module/composer.json); do
+            # "client/" -> "client" (ln on a path ending in / acts on the target), and create the
+            # parents of a nested entry such as client/dist.
+            dir="${dir%/}"
+            mkdir -p "$(dirname "app-host/public/_resources/vendor/$PKG/$dir")"
+            ln -sfn "$GITHUB_WORKSPACE/app-host/vendor/$PKG/$dir" "app-host/public/_resources/vendor/$PKG/$dir"
+            ls -la "app-host/public/_resources/vendor/$PKG/$dir/" | head -5
+          done
+
+      - name: Copy the browser fixtures into the host
+        # app/ is a module once it has a _config dir; dev mode loads the fixtures from there. In
+        # the module they sit behind tests/browser/_manifest_exclude and never load.
+        # Fixture YAML (fixtures/_config) goes to app/_config/browser-fixtures: config is only read
+        # from a module root's _config dir (recursively), never from app/src.
+        run: |
+          mkdir -p app-host/app/_config app-host/app/src/BrowserFixtures
+          cp -R module/tests/browser/fixtures/. app-host/app/src/BrowserFixtures/
+          rm -rf app-host/app/src/BrowserFixtures/_config
+          if [ -d module/tests/browser/fixtures/_config ]; then
+            mkdir -p app-host/app/_config/browser-fixtures
+            cp -R module/tests/browser/fixtures/_config/. app-host/app/_config/browser-fixtures/
+            ls -la app-host/app/_config/browser-fixtures
+          fi
+
+      - name: Apply BROWSER_ENV from targets.sh
+        # Test-only values (never real secrets), visible to the db build, php -S and the specs.
+        # Same validation as the local runner, which writes them single-quoted into the host .env.
+        run: |
+          . module/tests/browser/targets.sh
+          while IFS= read -r line; do
+            line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -n "$line" ] || continue
+            if ! printf '%s' "$line" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; then
+              echo "::error::BROWSER_ENV line '$line' is not KEY=VALUE"; exit 1
+            fi
+            case "${line#*=}" in *"'"*) echo "::error::BROWSER_ENV ${line%%=*}: single quotes are not supported"; exit 1 ;; esac
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+            echo "set ${line%%=*}"
+          done <<< "${BROWSER_ENV:-}"
+
+      - name: Build the database
+        working-directory: app-host
+        run: |
+          if [ "${{ matrix.major }}" -ge 6 ]; then
+            vendor/bin/sake db:build --flush
+          else
+            php vendor/silverstripe/framework/cli-script.php dev/build flush=1
+          fi
+
+      - name: Start php -S
+        # PHP_CLI_SERVER_WORKERS > 1 or the CMS deadlocks on its own parallel requests.
+        # Up = the login form renders; a bare 200 can still be a PHP error page.
+        run: |
+          PHP_CLI_SERVER_WORKERS=4 nohup php -S "127.0.0.1:${{ matrix.port }}" -t app-host/public \
+            module/tests/browser/router.php > php-s.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fs "http://127.0.0.1:${{ matrix.port }}/Security/login" | grep -q 'name="Email"'; then
+              echo "up after $i tries"; exit 0
+            fi
+            sleep 0.5
+          done
+          tail -30 php-s.log
+          exit 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: module/tests/browser/package-lock.json
+
+      - name: Install the Playwright harness
+        working-directory: module/tests/browser
+        run: |
+          npm ci --no-audit --no-fund
+          echo "PW_VERSION=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_ENV"
+
+      - name: Cache Chromium
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PW_VERSION }}-chromium
+
+      - name: Install Chromium system libraries
+        working-directory: module/tests/browser
+        # The system libraries are never cached and come from apt, whose runner mirror
+        # (azure.archive.ubuntu.com) can stall indefinitely: a stalled install once ate the whole
+        # 20-minute job before a single spec ran. So each attempt gets 5 minutes, up to 3 attempts,
+        # and from the second attempt on apt skips the azure mirror.
+        # 3 x 300s + cleanup and sleeps stays inside the step's 17 minutes.
+        timeout-minutes: 17
+        run: |
+          for attempt in 1 2 3; do
+            if timeout --kill-after=15 300 npx playwright install-deps chromium; then
+              exit 0
+            fi
+            echo "::warning::playwright install-deps attempt $attempt failed or timed out"
+            [ "$attempt" = 3 ] && break
+            # timeout only kills npx: the apt-get it started through sudo survives and keeps the
+            # dpkg lock, so the next attempt would fail at once ("Could not get lock"). Stop it
+            # (and its download methods; the [/] keeps the pattern from matching sudo's own
+            # command line), then let dpkg finish anything half-configured.
+            sudo pkill -TERM -x apt-get || true
+            sudo pkill -TERM -f '[/]usr/lib/apt/methods/' || true
+            for i in $(seq 1 20); do pgrep -x apt-get >/dev/null || break; sleep 1; done
+            sudo pkill -KILL -x apt-get || true
+            sudo dpkg --configure -a || true
+            # The runners resolve their archive through a mirror list (mirror+file:), with the
+            # azure mirror first. Drop the azure line so apt falls through to the next mirror, but
+            # only when another mirror remains; also rewrite a direct azure URI in the sources.
+            # Both edits are no-ops when the file or the host is absent.
+            m=/etc/apt/apt-mirrors.txt
+            if [ -f "$m" ] && grep -v 'azure\.archive\.ubuntu\.com' "$m" | grep -q '[^[:space:]]'; then
+              sudo sed -i '/azure\.archive\.ubuntu\.com/d' "$m"
+            fi
+            [ -f "$m" ] && { echo "apt mirror list now:"; cat "$m"; }
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              sudo sed -i 's#http://azure\.archive\.ubuntu\.com/#http://archive.ubuntu.com/#g' /etc/apt/sources.list.d/ubuntu.sources
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Install Chromium
+        working-directory: module/tests/browser
+        # The browser comes from the cache when it can; the system libraries came in the step above.
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+
+      - name: Run the specs
+        working-directory: module/tests/browser
+        env:
+          BROWSER_TARGET_URLS: ${{ matrix.target }}=http://127.0.0.1:${{ matrix.port }}
+        run: npx playwright test
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-${{ matrix.target }}-results
+          path: |
+            module/tests/browser/test-results/
+            module/tests/browser/playwright-report/
+            php-s.log
+          retention-days: 7
+          if-no-files-found: ignore

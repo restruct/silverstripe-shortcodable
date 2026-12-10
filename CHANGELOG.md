@@ -2,6 +2,24 @@
 
 This file covers the 4.x line (Silverstripe 4 and 5). Later releases are documented on `main`.
 
+## 4.0.20 (2026-12-10)
+
+### Changed
+
+- **The admin CSS and JS are built with Vite 8 instead of laravel-mix 6** (`build-assets.mjs`,
+  `yarn build`; see README "Building the front-end assets"). Build tooling only: the output keeps
+  its names and paths (`client/dist/js/shortcodable.js`, `client/dist/js/editor_plugin.js`,
+  `client/dist/styles/shortcodable.css`), and its rules and script logic are the same. What differs
+  in the built files: both scripts are plain IIFEs without the webpack runtime; `transparent` is
+  written as `#0000`; the editor button's SVG icon is no longer minified by mix's SVGO (it keeps its
+  `viewBox`). Leaving mix clears every build-time advisory in the lockfile (OSV: 165 before, 0
+  after). Nothing in the tooling ships with the module.
+- **One package manager: Yarn.** The stale `package-lock.json` (2021, 195 OSV advisories), kept
+  next to `yarn.lock`, is removed.
+- Removed with mix: `webpack.mix.js` and `client/dist/mix-manifest.json` (nothing reads it), and the
+  devDependencies only mix used (`laravel-mix`, `webpack`, `sass-loader`, `resolve-url-loader`,
+  `postcss`, `@babel/core`, `@babel/preset-react`).
+
 ## 4.0.19 (2026-11-03)
 
 ### Fixed
